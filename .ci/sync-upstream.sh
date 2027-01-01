@@ -8,6 +8,8 @@
 #     .github/workflows/ (taken verbatim from the current main). Upstream changes
 #     under .github/workflows/ are intentionally not copied: GITHUB_TOKEN cannot
 #     create or update workflow files, and this repo has its own pipeline.
+#   - Main only receives fast-forward commits (parent = current main tip), so
+#     branch protection can forbid force pushes and deletions.
 #   - Tags are additive. New stable upstream tags are re-created as commits with
 #     our own CI files, so pushing them never touches workflow files.
 #   - Request an image build when a new stable tag appears, or when upstream main
@@ -125,8 +127,9 @@ if [ "$NEW_TREE" != "$OLD_TREE" ]; then
 EOF
     git add .ci/last-sync.json
   fi
-  git commit --quiet -m "chore: sync ${UPSTREAM_REPO}@${UPSTREAM_SHA:0:8}"
-  if ! git push --force-with-lease="refs/heads/${LOCAL_BRANCH}:${EXPECTED_SHA}" origin "HEAD:refs/heads/${LOCAL_BRANCH}"; then
+  NEW_TREE="$(git write-tree)"
+  COMMIT="$(git commit-tree "$NEW_TREE" -p "$EXPECTED_SHA" -m "chore: sync ${UPSTREAM_REPO}@${UPSTREAM_SHA:0:8}")"
+  if ! git push origin "${COMMIT}:refs/heads/${LOCAL_BRANCH}"; then
     log "Could not update ${LOCAL_BRANCH} (it moved during sync); will retry next run."
     skip push-rejected
   fi

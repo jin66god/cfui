@@ -87,6 +87,25 @@ jobs:
           ref: ${{ steps.target.outputs.ref }}
           persist-credentials: false
 
+      - name: Normalize Dockerfile platform args
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          path = Path("Dockerfile")
+          text = path.read_text(encoding="utf-8")
+          fixed, count = re.subn(
+              r"(?m)^(\s*ARG\s+TARGET(?:OS|ARCH))(?:=\S+)?\s*$",
+              r"\1",
+              text,
+          )
+          path.write_text(fixed, encoding="utf-8")
+          print(f"Normalized {count} platform ARG declaration(s)")
+          PY
+          grep -nE '^ARG TARGET(OS|ARCH)' Dockerfile || true
+
       - name: Compute image tags
         id: meta
         env:
