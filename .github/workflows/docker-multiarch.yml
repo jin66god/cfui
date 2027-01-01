@@ -1,0 +1,168 @@
+name: Multi-arch container image
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref or commit to build
+        required: true
+        type: string
+      version:
+        description: Image version tag
+        required: true
+        type: string
+      update_latest:
+        description: Also move latest (and major/minor for semver versions)
+        required: false
+        default: true
+        type: boolean
+    outputs:
+      digest:
+        description: Digest of the pushed multi-arch image index
+        value: ${{ jobs.build.outputs.digest }}
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref or commit to build; empty = latest stable v* tag"
+        required: false
+        default: ""
+        type: string
+      version:
+        description: "Image version tag; empty = tag name or branch/sha name"
+        required: false
+        default: ""
+        type: string
+      update_latest:
+        description: Move latest tag
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: docker-image-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and push linux/amd64 + linux/arm64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Resolve build target
+        id: target
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_LATEST: ${{ inputs.update_latest }}
+        run: |
+          set -euo pipefail
+          ref="$INPUT_REF"
+          version="$INPUT_VERSION"
+          if [ -z "$ref" ]; then
+            tag="$(git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" 'v*' \
+              | awk '{print $2}' | sed 's#^refs/tags/##' \
+              | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+              | sort -V | tail -n1)"
+            [ -n "$tag" ] || { echo 'No stable v* tag found in this repository' >&2; exit 1; }
+            ref="refs/tags/${tag}"
+          fi
+          if [ -z "$version" ]; then
+            if [[ "$ref" == refs/tags/v* ]]; then
+              version="${ref#refs/tags/}"
+            elif [[ "$ref" == v* ]]; then
+              version="$ref"
+            else
+              version="$(printf '%s' "$ref" | sed 's#refs/heads/##; s#refs/tags/##; s#[^A-Za-z0-9._-]#-#g' | cut -c1-48)"
+            fi
+          fi
+          printf 'ref=%s\nversion=%s\nupdate_latest=%s\n' "$ref" "$version" "$INPUT_LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          persist-credentials: false
+
+      - name: Compute image tags
+        id: meta
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+          UPDATE_LATEST: ${{ steps.target.outputs.update_latest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          commit="$(git rev-parse HEAD)"
+          build_time="$(git show -s --format=%cI HEAD)"
+          tags=("${image}:${VERSION}")
+          if [[ "$VERSION" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            if [ "$UPDATE_LATEST" = "true" ]; then
+              tags+=("${image}:${major}.${minor}" "${image}:${major}" "${image}:latest")
+            fi
+          elif [ "$UPDATE_LATEST" = "true" ]; then
+            tags+=("${image}:latest")
+          fi
+          if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            tags+=("${image}:sha-${commit:0:7}")
+          fi
+          {
+            echo "image=${image}"
+            echo "version=${VERSION}"
+            echo "commit=${commit}"
+            echo "build_time=${build_time}"
+            echo "tags<<TAGS_EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "TAGS_EOF"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Image: %s\nCommit: %s\nTags:\n' "$image" "$commit"
+          printf '  %s\n' "${tags[@]}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.commit }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.build_time }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+            GIT_COMMIT=${{ steps.meta.outputs.commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify published platforms
+        env:
+          IMAGE_REF: ${{ steps.meta.outputs.image }}:${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE_REF" | tee platforms.txt
+          grep -q 'Platform: linux/amd64' platforms.txt
+          grep -q 'Platform: linux/arm64' platforms.txt
+          echo "Verified linux/amd64 and linux/arm64 in ${IMAGE_REF}"

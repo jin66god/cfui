@@ -1,0 +1,121 @@
+name: Sync upstream and publish image
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: Rebuild the latest upstream stable tag even if already synced
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync upstream main and tags
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.sync.outputs.build }}
+      ref: ${{ steps.sync.outputs.ref }}
+      version: ${{ steps.sync.outputs.version }}
+      source_commit: ${{ steps.sync.outputs.source_commit }}
+      update_latest: ${{ steps.sync.outputs.update_latest }}
+      skipped_reason: ${{ steps.sync.outputs.skipped_reason }}
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync from dockers-x/cfui
+        id: sync
+        env:
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: bash .ci/sync-upstream.sh
+
+  image:
+    name: Build amd64 + arm64 image
+    needs: sync
+    if: needs.sync.outputs.build == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-multiarch.yml
+    with:
+      ref: ${{ needs.sync.outputs.ref }}
+      version: ${{ needs.sync.outputs.version }}
+      update_latest: ${{ needs.sync.outputs.update_latest == 'true' }}
+
+  record:
+    name: Record published image
+    needs: [sync, image]
+    if: needs.sync.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Record built version
+        env:
+          VERSION: ${{ needs.sync.outputs.version }}
+          REF: ${{ needs.sync.outputs.ref }}
+          SOURCE_COMMIT: ${{ needs.sync.outputs.source_commit }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags origin main
+          git pull --ff-only origin main
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+
+          path = ".ci/last-built.json"
+          try:
+              with open(path, encoding="utf-8") as handle:
+                  data = json.load(handle)
+          except FileNotFoundError:
+              data = {}
+
+          version = os.environ["VERSION"]
+          commit = os.environ["SOURCE_COMMIT"]
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          data["last_built_commit"] = commit
+          if re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+              data["last_stable_tag"] = version
+          data["last_build"] = {
+              "version": version,
+              "ref": os.environ["REF"],
+              "source_commit": commit,
+              "digest": os.environ["DIGEST"],
+              "built_at": now,
+          }
+          with open(path, "w", encoding="utf-8") as handle:
+              json.dump(data, handle, indent=2)
+              handle.write("\n")
+          PY
+          git add .ci/last-built.json
+          if git diff --cached --quiet; then
+            echo "Build record already up to date."
+            exit 0
+          fi
+          git commit -m "chore: record image build ${VERSION}"
+          git push origin HEAD:main
