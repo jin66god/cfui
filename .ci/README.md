@@ -18,10 +18,11 @@ docker pull ghcr.io/jin66god/cfui:latest
 ## 自动同步规则
 
 - 每小时检查一次上游 `main` 与标签，也可在 Actions 页面手动运行 `Sync upstream and publish image`。
-- 正常更新会同步到本仓库 `main`（并发冲突时用 `--force-with-lease` 防止覆盖他人提交）；本仓库自己的 CI 文件（`.ci/`、`.github/workflows/upstream-sync.yml`、`.github/workflows/docker-multiarch.yml`）始终保留。
+- 同步时以本仓库的 `.ci/` 与 `.github/workflows/` 为准，不复制上游 workflow 文件的变更：`GITHUB_TOKEN` 无权推送 workflow 改动，且本仓库使用自己的构建流水线。
+- 正常更新会同步上游源码到本仓库 `main`（并发冲突时用 `--force-with-lease` 防止覆盖他人提交）。
 - 上游仓库不可用、`main` 为空、核心文件（`go.mod`、`main.go`、`Dockerfile`）缺失，或文件数量骤降（低于上次的 30% 或一次减少超过 200 个文件）时，判定为删库/清空迹象，跳过本轮同步，不删除本地内容。
-- 标签只增不删：上游新增的 `v*` 标签会推送到本仓库，上游已有的标签不会被删除或移动。
-- 出现新的稳定版本 tag 时，构建该 tag 的 `vX.Y.Z` 镜像并更新 `latest`、`X.Y`、`X`；上游 `main` 有新提交时，构建并推送 `main`、`latest`、`sha-<7位>`。
+- 标签只增不删：出现新的上游稳定版本 tag（`vX.Y.Z`）时，把它重新打在本仓库的「该 tag 源码 + 本仓库 `.ci/` 与 `.github/workflows/`」提交上再推送，不移动已有标签；随后构建该 tag 的 `vX.Y.Z` 镜像并更新 `latest`、`X.Y`、`X`。
+- 上游 `main` 有新提交时，构建并推送 `main`、`latest`、`sha-<7位>`。
 - 构建失败不会记录为已构建，下一轮调度会自动重试。
 
 ## 手动回补构建
