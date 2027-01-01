@@ -4,10 +4,12 @@
 # Rules:
 #   - Skip when upstream is unavailable, empty, missing core files, or shrank so
 #     much that it looks wiped. Never delete local content because upstream is gone.
-#   - Synced tree = upstream source + this repository's own .ci/ and
-#     .github/workflows/ (taken verbatim from the current main). Upstream changes
-#     under .github/workflows/ are intentionally not copied: GITHUB_TOKEN cannot
-#     create or update workflow files, and this repo has its own pipeline.
+#   - Synced tree = upstream source + this repository's own .ci/,
+#     .github/workflows/ and .github/dependabot.yml (taken verbatim from the
+#     current main). Upstream changes under .github/workflows/ are intentionally
+#     not copied: GITHUB_TOKEN cannot create or update workflow files, and this
+#     repo has its own pipeline. Dependabot version updates are disabled here
+#     because dependency upgrades are managed in the upstream repository.
 #   - Main only receives fast-forward commits (parent = current main tip), so
 #     branch protection can forbid force pushes and deletions.
 #   - Tags are additive. New stable upstream tags are re-created as commits with
@@ -28,6 +30,7 @@ FORCE_BUILD="${FORCE_BUILD:-false}"
 PROTECTED_PATHS=(
   ".ci"
   ".github/workflows"
+  ".github/dependabot.yml"
 )
 
 log() { printf '%s\n' "$*" >&2; }

@@ -18,7 +18,7 @@ docker pull ghcr.io/jin66god/cfui:latest
 ## 自动同步规则
 
 - 每小时检查一次上游 `main` 与标签，也可在 Actions 页面手动运行 `Sync upstream and publish image`。
-- 同步时以本仓库的 `.ci/` 与 `.github/workflows/` 为准，不复制上游 workflow 文件的变更：`GITHUB_TOKEN` 无权推送 workflow 改动，且本仓库使用自己的构建流水线。
+- 同步时以本仓库的 `.ci/`、`.github/workflows/` 与 `.github/dependabot.yml` 为准，不复制上游这些路径的变更：`GITHUB_TOKEN` 无权推送 workflow 改动，本仓库使用自己的构建流水线；依赖升级由上游仓库的 Dependabot 处理，镜像仓库已停用 Dependabot 版本更新 PR，避免产生无法保留的依赖升级。
 - 正常更新会以快进提交同步上游源码到本仓库 `main`，不强制推送，因此 `main` 可以开启禁止强推和禁止删除的分支保护。
 - 上游仓库不可用、`main` 为空、核心文件（`go.mod`、`main.go`、`Dockerfile`）缺失，或文件数量骤降（低于上次的 30% 或一次减少超过 200 个文件）时，判定为删库/清空迹象，跳过本轮同步，不删除本地内容。
 - 标签只增不删：出现新的上游稳定版本 tag（`vX.Y.Z`）时，把它重新打在本仓库的「该 tag 源码 + 本仓库 `.ci/` 与 `.github/workflows/`」提交上再推送，不移动已有标签；随后构建该 tag 的 `vX.Y.Z` 镜像并更新 `latest`、`X.Y`、`X`。
